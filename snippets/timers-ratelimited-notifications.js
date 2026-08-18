@@ -46,7 +46,7 @@ function _notifyWrite(byTimer) {
   // frequently"
 
   // use uptime and not unixtime; the latter won't be available without NTP
-  var t = Shelly.getComponentStatus('Sys').uptime;
+  var t = Shelly.getComponentStatus('sys').uptime;
   // how long is left to wait?
   // - interval is proportional to queue length
   var interval = ((_notifyQueue.notifyIntervalMax - _notifyQueue.notifyIntervalMin) *

@@ -100,7 +100,7 @@ function _timer(trigger) {
   // hour; this will also follow clock incl. TZ offset (DST) changes more closely
   // aside: another approach would be to subscribe to Shelly status events and update when the time
   // sync state changes; overkill here
-  var remaining = _secondsTillNextRun(CONFIG, Shelly.getComponentStatus('Sys'), Shelly.getUptimeMs()/1000);
+  var remaining = _secondsTillNextRun(CONFIG, Shelly.getComponentStatus('sys'), Shelly.getUptimeMs()/1000);
   console.log("[interval-timer] remaining ", remaining);
   if (remaining < 3600) {
     Timer.set(remaining*1000, false, _timer, true);
@@ -113,7 +113,7 @@ function waitForClockSync(callback, timeout) {
   var timerId = Timer.set(1000, true, function () {
     timeout--;
 
-    if (_notnullish(Shelly.getComponentStatus('Sys').unixtime)) {
+    if (_notnullish(Shelly.getComponentStatus('sys').unixtime)) {
       console.log("[interval-timer] clock is synced ", Date());
       Timer.clear(timerId);
       callback(true);

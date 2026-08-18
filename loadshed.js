@@ -121,7 +121,7 @@ var loadState = {
 // use uptime as the epoch (it's always available; unixtime requires NTP)
 // - only updated in _notifyWrite(); will need to be updated more frequently
 //   if used elsewhere
-//   currentTime = Shelly.getComponentStatus('Sys').uptime;
+//   currentTime = Shelly.getComponentStatus('sys').uptime;
 //   https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Sys#status
 var currentTime = 0;
 
@@ -177,7 +177,7 @@ function _log() {
 // something to do); _notificationIntervalCount is updated by _notifyWrite to
 // keep it 'primed' for the minimum notification interval
 function _notifyWrite(byTimer) {
-  currentTime = Shelly.getComponentStatus('Sys').uptime;
+  currentTime = Shelly.getComponentStatus('sys').uptime;
   // - interval is proportional to queue length
   var interval = ((_notifyQueue.notifyIntervalMax - _notifyQueue.notifyIntervalMin) *
     (_notifyQueue.queue.length / _notifyQueue.maxSize)) + _notifyQueue.notifyIntervalMin;
