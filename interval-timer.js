@@ -39,7 +39,7 @@ after 1.5 days: ideally would wait just 0.5 more days
 var CONFIG = {
   startTime: null,  // uptime at script start
   interval: 2*24*3600,  // (seconds)
-  offset: 13*3600, // (seconds after localtime midnight); null to trigger at 00:00 UTC (requires clock)
+  offset: 13*3600, // (seconds after localtime midnight); null=trigger at 00:00 UTC
   
   switchId: 2,    // switch to control
   onTime: 120,      // (seconds)
@@ -81,9 +81,16 @@ function _secondsTillNextRun(config, sys, uptime) {
 }
 
 function _timer(trigger) {
-  if (trigger && _notnullish(CONFIG.switchId)) {
-    console.log("[interval-timer] switching: ", CONFIG.switchId, " on for: ", CONFIG.onTime);
-    Shelly.call("Switch.Set", { id: CONFIG.switchId, on: true, toggle_after: CONFIG.onTime });
+  if (trigger) {
+    if (_notnullish(CONFIG.switchId)) {
+      console.log("[interval-timer] switching: ", CONFIG.switchId, " on for: ", CONFIG.onTime);
+      Shelly.call("Switch.Set", { id: CONFIG.switchId, on: true, toggle_after: CONFIG.onTime });
+    }
+    // take the opportunity to sync the script start time in the event clock sync is lost
+    // aside: Shelly don't document this behaviour, it's likely the RTC just keeps on truckin'
+    // in which case so will we (with a little drift ¯\_(ツ)_/¯); this uptime sync handles the case
+    // if Shelly set unixtime back to null
+    CONFIG.startTime = Shelly.getUptimeMs()/1000;
   }
 
   // rather than do one large wait to get to the trigger time, do a maximum of one hour; in turn
@@ -91,6 +98,8 @@ function _timer(trigger) {
   // Shelly's Timer limit (longest timer) is not documented (based on the underlying hardware and
   // timer resolution (1ms) it's probably 2^32 (49 days)); it definitely should be more than one
   // hour; this will also follow clock incl. TZ offset (DST) changes more closely
+  // aside: another approach would be to subscribe to Shelly status events and update when the time
+  // sync state changes; overkill here
   var remaining = _secondsTillNextRun(CONFIG, Shelly.getComponentStatus('Sys'), Shelly.getUptimeMs()/1000);
   console.log("[interval-timer] remaining ", remaining);
   if (remaining < 3600) {
