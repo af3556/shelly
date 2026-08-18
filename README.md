@@ -26,5 +26,16 @@ output off.
 
 It could also serve as a soft circuit breaker, cutting the load when it exceeds a given value.
 
-The script has no external dependencies, it uses Shelly's asynchronous device status change
+This script has no external dependencies, it uses Shelly's asynchronous device status change
 notifications to keep track of output state and power.
+
+## interval-timer.js - turn a switch on at an arbitrary interval
+
+Shelly's built-in Schedules cannot do a simple "every Nth day" interval; as with standard cron
+it only supports every Nth day of the month. This doesn't work across month boundaries.
+
+This script simply turns on an output, for a given period, every Nth day (or indeed, any period
+from 1s).
+
+This script uses the Shelly clock if it's synchronised (network and NTP running) but can be used
+without any external dependencies if needed.

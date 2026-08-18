@@ -1,4 +1,4 @@
-/* Shelly script to turn a switch on, on a given day interval.
+/* Shelly script to turn a switch on at an arbitrary interval.
 
 Shelly's built-in Schedules cannot do a simple "every Nth day" interval; as with standard cron
 it only supports every Nth day of the month. This doesn't work across month boundaries.
@@ -12,19 +12,16 @@ The output's alignment to wall clock time - is fixed with respect to either:
 
 An offset (phase) within the clock sync'd interval is configurable.  When the clock's available
 this functions as a "time of day" offset, and is interpreted from midnight localtime. e.g. with an
-interval of 3 days, an offset of 8 hours = 8 AM every 3rd day; an offset of 32 is 8 AM on the 2nd
-of those 3 days. An offset of 0 is midnight localtime.  When the clock's not available the offset
-is just a fixed offset from the script start time.  If no offset is given (null) then the output
-is switched at whole intervals since the epoch (unixtime or script start time). e.g. for 24 hour
-intervals with the clock sync'd, this would be midnight UTC.
-
-An offset greater than the interval is wrapped to the interval, e.g. a 60 minute interval + 70 min
-offset will trigger at a 10 min offset.
+interval of 3 days, an offset of 8 hours = 8 AM every 3rd day; an offset of 32 hours is 8 AM on
+the 2nd of those 3 days. An offset of 0 is midnight localtime.  When the clock's not available the
+offset is just a fixed delay from the script start time.  If no offset is given (null) then the
+output is switched at whole intervals since the epoch (unixtime or script start time). e.g. for 24
+hour intervals with the clock sync'd, this would be midnight UTC. An offset greater than the
+interval is wrapped to the interval, e.g. a 60 minute interval + 70 min offset will trigger at a
+10 min offset.
 
 If the device acquires or updates the time of day at any point it'll align to the desired time of
 day at the smaller of one hour or the interval time.
-
-Fractional day intervals will work fine; e.g. 0.5 will run every 12 hours.
 
 Power Outages/Reboots
 When the clock is available things will simply pick up at the next interval. When there is no
