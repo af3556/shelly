@@ -50,6 +50,7 @@ var CONFIG = {
   //   - i.e. if a switch is on, and then set (on + toggle at 10s), the result is the switch being
   //     turned off at ~10s
   //   - set only: doesn't apply to switchSet: null, i.e. toggle mode
+  // NOTE: when set this will override any switch Automation Timer (Auto On/Off will be ignored)
   switchTime: null,   // (seconds)
 
   timerId: null,  // track use of the timer (only using one at a time)
