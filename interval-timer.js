@@ -42,11 +42,25 @@ var CONFIG = {
   offset: 13*3600, // (seconds after localtime midnight); null=trigger at 00:00 UTC
   
   switchId: 2,    // switch to control
-  onTime: 120,      // (seconds)
+  switchSet: true,  // true: set on; false: set off: null: toggle
+
+  // switchTime: after setting on/off, toggle state after this elapsed time (null/0 = none)
+  // - the Shelly doc incorrectly refers to toggle_after as a "flip-back timer", however this
+  //   *isn't* "toggle back to previous state", it is "toggle current state"
+  //   - i.e. if a switch is on, and then set (on + toggle at 10s), the result is the switch being
+  //     turned off at ~10s
+  //   - set only: doesn't apply to switchSet: null, i.e. toggle mode
+  switchTime: null,   // (seconds)
+
+  timerId: null,  // track use of the timer (only using one at a time)
 }
 
 function _notnullish(v) {
   return v !== undefined && v !== null;
+}
+
+function _log() {
+  console.log("[interval-timer " + CONFIG.switchId + "] ", arguments.join(''));
 }
 
 function _mod(n, d) {
@@ -83,8 +97,24 @@ function _secondsTillNextRun(config, sys, uptime) {
 function _timer(trigger) {
   if (trigger) {
     if (_notnullish(CONFIG.switchId)) {
-      console.log("[interval-timer] switching: ", CONFIG.switchId, " on for: ", CONFIG.onTime);
-      Shelly.call("Switch.Set", { id: CONFIG.switchId, on: true, toggle_after: CONFIG.onTime });
+      var attr = { id: CONFIG.switchId, tag: "interval-timer" }
+      // Shelly.call is asynchronous; would need to mess with callbacks to get the response
+      // poll before we change (and accept the race condition)
+      var prevState = Shelly.getComponentStatus("switch", CONFIG.switchId);
+      if (_notnullish(prevState)) { prevState = prevState.output; }
+      switch (CONFIG.switchSet) {
+        case null:
+          Shelly.call("Switch.Toggle", attr);
+          break;
+        default:
+          attr.on = CONFIG.switchSet;
+          if (CONFIG.switchTime) { attr.toggle_after = CONFIG.switchTime };
+          Shelly.call("Switch.Set", attr);
+      }
+      _log("was ", prevState ? "on" : (_notnullish(prevState) ? "off" : "?"),
+          _notnullish(CONFIG.switchSet) ?
+            (", switched " + (CONFIG.switchSet ? "on" : "off")) : ", toggled",
+          CONFIG.switchTime ? " for: " + CONFIG.switchTime :  "");
     }
     // take the opportunity to sync the script start time in the event clock sync is lost
     // aside: Shelly don't document this behaviour, it's likely the RTC just keeps on truckin'
@@ -101,30 +131,31 @@ function _timer(trigger) {
   // aside: another approach would be to subscribe to Shelly status events and update when the time
   // sync state changes; overkill here
   var remaining = _secondsTillNextRun(CONFIG, Shelly.getComponentStatus('sys'), Shelly.getUptimeMs()/1000);
-  console.log("[interval-timer] remaining ", remaining);
+  _log("remaining ", remaining);
+  Timer.clear(CONFIG.timerId); // ensure only one timer (>1 "shouldn't happen" hahahaha)
   if (remaining < 3600) {
-    Timer.set(remaining*1000, false, _timer, true);
+    CONFIG.timerId = Timer.set(remaining*1000, false, _timer, true);
   } else {
-    Timer.set(3600*1000, false, _timer, false);
+    CONFIG.timerId = Timer.set(3600*1000, false, _timer, false);
   }
 }
 
 function waitForClockSync(callback, timeout) {
-  var timerId = Timer.set(1000, true, function () {
+  CONFIG.timerId = Timer.set(1000, true, function () {
     timeout--;
 
     if (_notnullish(Shelly.getComponentStatus('sys').unixtime)) {
-      console.log("[interval-timer] clock is synced ", Date());
-      Timer.clear(timerId);
+      _log("clock is synced ", Date());
+      Timer.clear(CONFIG.timerId);
       callback(true);
       return;
     }
     if (timeout < 0) {
-      Timer.clear(timerId);
+      Timer.clear(CONFIG.timerId);
       callback(false);
       return;
     }
-    console.log("[interval-timer] waiting for clock sync... ", timeout);
+    _log("waiting for clock sync... ", timeout);
   });
 }
 
@@ -141,19 +172,19 @@ waitForClockSync(function () { _timer(false); }, 300);
 var RUNTESTS = false;
 
 // a simple forEach, with no delay, blows the Shelly console log buffer
-// _tests.forEach(function(v, i) {console.log(v, " got:", _secondsTillNextRun(v, v));});
+// _tests.forEach(function(v, i) {_log(v, " got:", _secondsTillNextRun(v, v));});
 function runTestsRateLimited(tests, fn, callback) {
   var i = 0;
-  var timerId = Timer.set(500, true, function () {
+  var testTimerId = Timer.set(500, true, function () {  // needs its own timer
     if (i >= tests.length) {
-      Timer.clear(timerId);
+      Timer.clear(testTimerId);
       if (_notnullish(callback)) { callback(); }
       return;
     }
     fn(tests[i], i, tests.length);
     i++;
   });
-  return timerId;
+  return testTimerId;
 }
 if (RUNTESTS) { runTestsRateLimited(
   [
