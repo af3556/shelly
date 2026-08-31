@@ -16,6 +16,8 @@ the incoming power circuit's rating and trip the upstream breaker. This script m
 contention, disabling the lower priority loads (the pumps) in order to keep the overall load below
 the configurable limit and thus keep the electrons flowing to the high priority output.
 
+FYI Shelly's diagnostic log reports this script uses 11-13% CPU on a Pro4PM, at idle (no loads on).
+
 ## power-underover-off.js - turn off an output when load crosses a given threshold
 
 This is turns a Shelly output into a "one shot": output shuts off once the load crosses a given
@@ -39,3 +41,5 @@ from 1s).
 
 This script uses the Shelly clock if it's synchronised (network and NTP running) but can be used
 without any external dependencies if needed.
+
+FYI Shelly's diagnostic log reports this script uses 0.4% CPU on a Pro4PM, with a 30s interval.

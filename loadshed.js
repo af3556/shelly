@@ -82,7 +82,10 @@ Aside on Low Power Loads
 var CONFIG = {
   switchPriority: [3, 1, 0, 2], // switches to monitor
   currentMax: 15,               // aim to keep the sum total below this level
+
+  // update the path to your own ntfy topic:
   httpNtfyURL: 'https://ntfy.sh/shelly-loadshed',
+
   httpNtfyHeaders: {            // static headers, incl. auth if required
     'Content-Type': 'text/plain',
     // title: placeholders will be replaced by values from deviceConfig
