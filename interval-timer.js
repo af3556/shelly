@@ -101,16 +101,15 @@ function _timer(trigger) {
       var attr = { id: CONFIG.switchId, tag: "interval-timer" }
       // Shelly.call is asynchronous; would need to mess with callbacks to get the response
       // poll before we change (and accept the race condition)
-      var prevState = Shelly.getComponentStatus("switch", CONFIG.switchId);
-      if (_notnullish(prevState)) { prevState = prevState.output; }
-      switch (CONFIG.switchSet) {
-        case null:
-          Shelly.call("Switch.Toggle", attr);
-          break;
-        default:
-          attr.on = CONFIG.switchSet;
-          if (CONFIG.switchTime) { attr.toggle_after = CONFIG.switchTime };
-          Shelly.call("Switch.Set", attr);
+      var s = Shelly.getComponentStatus("switch", CONFIG.switchId);
+      var prevState = _notnullish(s) ? s.output : null;
+      if (CONFIG.switchSet === null) {
+        Shelly.call("Switch.Toggle", attr);
+      }
+      else {
+        attr.on = CONFIG.switchSet;
+        if (CONFIG.switchTime) { attr.toggle_after = CONFIG.switchTime }
+        Shelly.call("Switch.Set", attr);
       }
       _log("was ", prevState ? "on" : (_notnullish(prevState) ? "off" : "?"),
           _notnullish(CONFIG.switchSet) ?
