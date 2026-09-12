@@ -61,6 +61,7 @@ function _notnullish(v) {
 }
 
 function _log() {
+  // warning: calling log multiple times in succession will likely cause dropped messages
   console.log("[interval-timer " + CONFIG.switchId + "] ", arguments.join(''));
 }
 
@@ -96,25 +97,30 @@ function _secondsTillNextRun(config, sys, uptime) {
 }
 
 function _timer(trigger) {
+  var logmsg = "";
   if (trigger) {
+    logmsg += "triggered"
     if (_notnullish(CONFIG.switchId)) {
       var attr = { id: CONFIG.switchId, tag: "interval-timer" }
       // Shelly.call is asynchronous; would need to mess with callbacks to get the response
       // poll before we change (and accept the race condition)
-      var s = Shelly.getComponentStatus("switch", CONFIG.switchId);
-      var prevState = _notnullish(s) ? s.output : null;
+      var componentStatus = Shelly.getComponentStatus("switch", CONFIG.switchId);
+      var prevState = _notnullish(componentStatus) ? componentStatus.output : null;
+      logmsg += ", was " + (prevState ? "on" : (_notnullish(prevState) ? "off" : "?"));
       if (CONFIG.switchSet === null) {
         Shelly.call("Switch.Toggle", attr);
+        logmsg += ", toggled"
       }
       else {
         attr.on = CONFIG.switchSet;
-        if (CONFIG.switchTime) { attr.toggle_after = CONFIG.switchTime }
+        logmsg += ", switched " + (CONFIG.switchSet ? "on" : "off");
+        if (CONFIG.switchTime) {
+          attr.toggle_after = CONFIG.switchTime;
+          logmsg += " for: " + CONFIG.switchTime;
+        }
         Shelly.call("Switch.Set", attr);
       }
-      _log("was ", prevState ? "on" : (_notnullish(prevState) ? "off" : "?"),
-          _notnullish(CONFIG.switchSet) ?
-            (", switched " + (CONFIG.switchSet ? "on" : "off")) : ", toggled",
-          CONFIG.switchTime ? " for: " + CONFIG.switchTime :  "");
+      logmsg += "; ";
     }
     // take the opportunity to sync the script start time in the event clock sync is lost
     // aside: Shelly don't document this behaviour, it's likely the RTC just keeps on truckin'
@@ -122,7 +128,7 @@ function _timer(trigger) {
     // if Shelly set unixtime back to null
     CONFIG.startTime = Shelly.getUptimeMs()/1000;
   }
-
+ 
   // rather than do one large wait to get to the trigger time, do a maximum of one hour; in turn
   // break the intermediate waits into periods of one hour
   // Shelly's Timer limit (longest timer) is not documented (based on the underlying hardware and
@@ -131,7 +137,7 @@ function _timer(trigger) {
   // aside: another approach would be to subscribe to Shelly status events and update when the time
   // sync state changes; overkill here
   var remaining = _secondsTillNextRun(CONFIG, Shelly.getComponentStatus('sys'), Shelly.getUptimeMs()/1000);
-  _log("remaining ", remaining);
+  _log(logmsg, "remaining ", remaining);
   Timer.clear(CONFIG.timerId); // ensure only one timer (>1 "shouldn't happen" hahahaha)
   if (remaining < 3600) {
     CONFIG.timerId = Timer.set(remaining*1000, false, _timer, true);
