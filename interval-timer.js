@@ -153,12 +153,13 @@ function waitForClockSync(callback, timeout) {
     if (_notnullish(Shelly.getComponentStatus('sys').unixtime)) {
       _log("clock is synced ", Date());
       Timer.clear(CONFIG.timerId);
-      callback(true);
+      callback();
       return;
     }
     if (timeout < 0) {
       Timer.clear(CONFIG.timerId);
-      callback(false);
+      _log("clock not synced, startTime=", CONFIG.startTime);
+      callback();
       return;
     }
     _log("waiting for clock sync... ", timeout);
