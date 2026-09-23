@@ -96,39 +96,42 @@ function _secondsTillNextRun(config, sys, uptime) {
   return r;
 }
 
-function _timer(trigger) {
-  var logmsg = "";
-  if (trigger) {
-    logmsg += "triggered"
-    if (_notnullish(CONFIG.switchId)) {
-      var attr = { id: CONFIG.switchId, tag: "interval-timer" }
-      // Shelly.call is asynchronous; would need to mess with callbacks to get the response
-      // poll before we change (and accept the race condition)
-      var componentStatus = Shelly.getComponentStatus("switch", CONFIG.switchId);
-      var prevState = _notnullish(componentStatus) ? componentStatus.output : null;
-      logmsg += ", was " + (prevState ? "on" : (_notnullish(prevState) ? "off" : "?"));
-      if (CONFIG.switchSet === null) {
-        Shelly.call("Switch.Toggle", attr);
-        logmsg += ", toggled"
-      }
-      else {
-        attr.on = CONFIG.switchSet;
-        logmsg += ", switched " + (CONFIG.switchSet ? "on" : "off");
-        if (CONFIG.switchTime) {
-          attr.toggle_after = CONFIG.switchTime;
-          logmsg += " for: " + CONFIG.switchTime;
-        }
-        Shelly.call("Switch.Set", attr);
-      }
-      logmsg += "; ";
+function _trigger() {
+  var logmsg = "triggered";
+  if (_notnullish(CONFIG.switchId)) {
+    var attr = { id: CONFIG.switchId, tag: "interval-timer" }
+    // Shelly.call is asynchronous; would need to mess with callbacks to get the response
+    // poll before we change (and accept the race condition)
+    var componentStatus = Shelly.getComponentStatus("switch", CONFIG.switchId);
+    var prevState = _notnullish(componentStatus) ? componentStatus.output : null;
+    logmsg += ", was " + (prevState ? "on" : (_notnullish(prevState) ? "off" : "?"));
+    if (CONFIG.switchSet === null) {
+      Shelly.call("Switch.Toggle", attr);
+      logmsg += ", toggled"
     }
-    // take the opportunity to sync the script start time in the event clock sync is lost
-    // aside: Shelly don't document this behaviour, it's likely the RTC just keeps on truckin'
-    // in which case so will we (with a little drift ¯\_(ツ)_/¯); this uptime sync handles the case
-    // if Shelly set unixtime back to null
-    CONFIG.startTime = Shelly.getUptimeMs()/1000;
+    else {
+      attr.on = CONFIG.switchSet;
+      logmsg += ", switched " + (CONFIG.switchSet ? "on" : "off");
+      if (CONFIG.switchTime) {
+        attr.toggle_after = CONFIG.switchTime;
+        logmsg += " for: " + CONFIG.switchTime;
+      }
+      Shelly.call("Switch.Set", attr);
+    }
+    logmsg += "; ";
   }
- 
+  // take the opportunity to sync the script start time to this current interval time in the event
+  // clock sync is lost
+  // aside: Shelly don't document this behaviour, it's likely the RTC just keeps on truckin'
+  // in which case so will we (with a little drift ¯\_(ツ)_/¯); this uptime sync handles the case
+  // if Shelly set unixtime back to null
+  CONFIG.startTime = Shelly.getUptimeMs()/1000;
+
+  return logmsg;
+}
+
+function _timer(prevRemaining) {
+  var logmsg = ""; 
   // rather than do one large wait to get to the trigger time, do a maximum of one hour; in turn
   // break the intermediate waits into periods of one hour
   // Shelly's Timer limit (longest timer) is not documented (based on the underlying hardware and
@@ -136,14 +139,24 @@ function _timer(trigger) {
   // hour; this will also follow clock incl. TZ offset (DST) changes more closely
   // aside: another approach would be to subscribe to Shelly status events and update when the time
   // sync state changes; overkill here
+  // want to only trigger on the trailing edge of the cycle, i.e. at the end of the interval
+  // beware the timing conditions: need to call _trigger at the expire of the last hour or part
+  // thereof, however after the initial sync this callback will be (im)precisely aligned to 3600s
+  // increments; it's possible to get remaining behave something like
+  //   86400, ... 7200, 3600 <slightly longer callback delay>, 86400, ...
+  // a simple test such as (remaining <= 3600) is not reliable; instead trigger based on when
+  // remaining resets (i.e. increases)
   var remaining = _secondsTillNextRun(CONFIG, Shelly.getComponentStatus('sys'), Shelly.getUptimeMs()/1000);
-  _log(logmsg, "remaining ", remaining);
+  logmsg += "remaining: " + remaining;
+
   Timer.clear(CONFIG.timerId); // ensure only one timer (>1 "shouldn't happen" hahahaha)
-  if (remaining < 3600) {
-    CONFIG.timerId = Timer.set(remaining*1000, false, _timer, true);
-  } else {
-    CONFIG.timerId = Timer.set(3600*1000, false, _timer, false);
+
+  if (remaining >= prevRemaining) { // we've clocked over (or precisely hit) a whole interval
+    logmsg += _trigger();
   }
+  var period = remaining > 3600 ? 3600 : remaining;
+  CONFIG.timerId = Timer.set(period*1000, false, _timer, remaining);
+  _log(logmsg);
 }
 
 function waitForClockSync(callback, timeout) {
@@ -172,7 +185,7 @@ if (_notnullish(CONFIG.offset)) {
     CONFIG.offset = _mod(CONFIG.offset, CONFIG.interval);
 }
 
-waitForClockSync(function () { _timer(false); }, 300);
+waitForClockSync(function () { _timer(Infinity); }, 300);
 
 /* ********************************************************************************************** */
 
