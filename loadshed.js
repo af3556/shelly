@@ -12,10 +12,21 @@ same time, and in the extreme can only supply the primary load. Whilst most of t
 time the sum of all loads is well under the circuit capacity and all four can
 happily operate, supervision is required to avoid tripping out the upstream breaker.
 
-In numbers (all on a nominal 230V system):
+The Pro4PM has built-in software power/current limit controls but doesn't
+offer any coordination between switches (would be a nice additional feature to
+have this load-prioritisation function built-in, e.g. a "limit total load to X
+W/A" toggle, with the four channels listed in priority order).
+
+This script is intended as a convenience, not as a safety net; there will be
+small delays in responding to load changes, and there may even be situations
+where device hiccups prevent it from functioning as desired (no bugs here, of
+course). The Shelly should always be protected by an appropriate hardware circuit
+breaker.
+
+An example, in numbers (all on a nominal 230V system):
 - the upstream circuit breaker is rated to 16A
-- the primary load (an outlet often connected to a caravan) varies from less
-  than 0.5 to 8A, ~1-2A typical, but could in principle go to 15A
+- the primary load varies from less than 0.5 to 8A, ~1-2A typical, but could in
+  principle go to 15A
 - the secondary loads are all water pumps: one that draws around 8A (a bore
   pump) and two that draw around 3-4A; there's no situation where more than one
   of these needs to be on at a time
@@ -28,41 +39,55 @@ In numbers (all on a nominal 230V system):
     that approach; the breaker should only be relied upon as a safety net when
     the "smarts" fails)
 
-- this script does not deal with re-enabling loads; the presumption is that
-  they'll be turned back on manually or via timers/etc
+This script does not deal with re-enabling loads; the presumption is that they'll
+be turned back on manually or via timers/etc
   - turning loads back on automatically is troublesome as you'll need to ensure
     you can deal with the inevitable cycling that occurs; at a minimum some sort
     of hysteresis would be needed
 
-- the Pro4PM has built-in software power/current limit controls but doesn't
-  offer any coordination between switches (would be a nice additional feature to
-  have this load-prioritisation function built-in, e.g. a "limit total load to X
-  W/A" toggle, with the four channels listed in priority order)
-
 ## Script Design
 
 1. tracks current out for all four switches in a global object that is updated as
-   each new piece of information arrives via the various Shelly notifications (*)
-2. posts a HTTP notification warning whenever more than one of the secondary
-   loads is drawing any significant current
-3. when the total current out exceeds a given threshold, selects one or more
+   each new piece of information arrives (via Shelly notifications, see below)
+2. when the total current out exceeds a given threshold, selects one or more
    secondary loads to turn off (shed) such that the total should drop to below
    the limit
+3. posts a HTTP notification warning whenever more than one of the secondary
+   loads is drawing any significant current
 
 Working in current and not power as the limiting factor is, physically, current
 draw (regardless of line voltage variations).
 
-(*) the periodic `delta.aenergy` "hearbeats" are not useful here as they don't
+### Handling Shelly Notifications and RPC Calls
+
+The periodic `delta.aenergy` "heartbeats" are not useful here as they don't
 report output status or current (only "accumulated? energy"); you could work
 things out from that but it's simpler to just use the delta output and current
-status notifications.
+status notifications. These status notifications can arrive at any time and
+occasionally seem to be in quick succession. Simply firing off a Switch.Set in
+response to each status - in addition to potentially multiple relatively-long-running
+HTTP.Request calls - can result in exceeding the Shelly limit (5) and a "Too many
+calls in progress" error that will halt the script. As such, all RPC calls need to
+be queued up to be run at a managed pace and not at the mercy of status notifications.
 
-Aside on Low Power Loads
-- as of 1.4.4, Shelly's current value is reported to two decimal places, with
+Whilst it's not impossible for a number of status notifications to arrive in between
+posting an RPC to set a Switch off and the device acting on that RPC, it doesn't do
+any harm to post multiple 'offs'. Implementing a cooldown or similar raises at least
+the possibility of race conditions for no benefit.
+
+Conversely, whilst the Shelly doc says a notification is only posted whenever a
+component's status changes, in practice one arrives every 60s (possibly due to the
+minute_ts field changing?), though there's no guarantee it'll be fully populated.
+
+Log messages also need to be queued and paced to avoid drops.
+
+### Aside on Low Power Loads
+- as of 1.4.4 Shelly's current value is reported to two decimal places, with
   what appears to be 0.02A resolution; power is reported with one decimal place
   and (presumably) 0.1W resolution
-  - at 230V, 0.02A is 4.6W, a significantly courser measure than the power
-    resolution (i.e. ~50x difference)
+  - given that - at 230V - the 0.02A current resolution is 4.6W, current is a
+    significantly coarser measure than the 0.1W power measure - but this is moot
+    for any real-world application
   - the delta notifications only report _changes_: changes less than the
     resolution of the data field won't be 'seen' - for maximum resolution you'd
     want to ignore the reported current value and instead calculate the current
@@ -79,6 +104,7 @@ Aside on Low Power Loads
 //   switches, with switch ID 1 (labelled 2 on the device) as the high-priority
 //   ('always on') and switch ID 0 (label: 1) the first to be turned off
 //   - if a switch is omitted it won't be considered in any part of the calcs
+// - invalid switchIds will halt the script during init
 var CONFIG = {
   switchPriority: [3, 1, 0, 2], // switches to monitor
   currentMax: 15,               // aim to keep the sum total below this level
@@ -94,6 +120,7 @@ var CONFIG = {
   },
   log: true       // enable/disable logging
 }
+var _notifyCount = 0;
 
 // device info (config) incl. name (if not set, id) and switch names (labels) to use in
 // the HTTP notification
@@ -105,7 +132,7 @@ var deviceConfig = {
   // these will be replaced with actual names/labels (ref. getDeviceConfigThenInit)
   deviceName: 'Shelly Pro4PM',
   scriptName: 'Load Shed',
-  switchNames: [ 'S1', 'S2', 'S3', 'S4']
+  switchNames: ['S1', 'S2', 'S3', 'S4'],
 }
 
 // notifications for switch state changes (e.g. on/off, power) arrive
@@ -116,129 +143,107 @@ var deviceConfig = {
 // view of the device's actual state as at the last change time
 // - these arrays are in switch ID order, i.e. not switchPriority
 //   iow, the output state of the 3rd-priority switch = output[switchPriority[2]]
+//   an omitted switch will have current and output of undefined
 var loadState = {
   current: [],  // last known `current` for each switch
   output: []    // ditto, for `output` (on/off)
 }
 
-// use uptime as the epoch (it's always available; unixtime requires NTP)
-// - only updated in _notifyWrite(); will need to be updated more frequently
-//   if used elsewhere
-//   currentTime = Shelly.getComponentStatus('sys').uptime;
-//   https://shelly-api-docs.shelly.cloud/gen2/ComponentsAndServices/Sys#status
-var currentTime = 0;
-
 // rate limit console.log messages to the given interval
 var _logQueue = {
-  queue: [],      // queued messages
-  maxSize: 10,    // limit the size of the queue
-  interval: 100   // interval (milliseconds)
+  queue: [],
+  maxSize: 10,
 }
 
-// rate limit HTTP notifications to (approximately) the given interval
-// the queue length here should be very small if you want to eliminate any
-// potential for spamming the notification service
-var _notifyQueue = {
-  queue: [],          // queued messages
-  maxSize: 10,        // limit the size of the queue
-  // allow the message rate to burst a little (proportional to the queue length)
-  notifyIntervalMin: 0,   // minimum interval (seconds)
-  notifyIntervalMax: 20   // maximum interval (seconds)
+// every RPC is sacred, every RPC is great
+// use a queue to cap the number of Shelly.calls (Switch.Set and HTTP.Request) in flight
+// none are explicitly dropped, queue depth is implicitly set via service rate
+var _rpcQueue = {
+  queueSooner: [],
+  queueLater: [], // lower priority, e.g. HTTP notifications that could take some time
+  maxInflight: 5, // limit on number of calls in flight (doc: SHELLY_SCRIPT_MAX_RPC_HANDLER_CALLS = 5)
+  maxQueueLater: 10,  // cap the lower priority queue
+  interval: 100   // interval (milliseconds)
+}
+_rpcQueue._inflight = 0;
+
+function _rpcCallback(result, errorCode, errorMessage, userdata) {
+  _rpcQueue._inflight--;
+  if (errorCode != 0) {
+    _log('WARN ', userdata.method, ' failed: [', errorCode, '] ', errorMessage);
+  }
+  if (typeof userdata.callback === "function") {
+    userdata.callback(result, errorCode, errorMessage, userdata.userdata); // propagate callback
+  }
+}
+
+function _rpcService() {
+  if (_rpcQueue._inflight < _rpcQueue.maxInflight) {
+    var q = _rpcQueue.queueSooner; // prefer sooner over later
+    if (q.length <= 0) q = _rpcQueue.queueLater;
+    if (q.length > 0) {
+      // Shelly doesn't do array.shift (!), splice instead
+      var call = q.splice(0, 1)[0];
+      _rpcQueue._inflight++;
+      // pass the "upper" callback info via userdata
+      Shelly.call(call.method, call.params, _rpcCallback, call);
+    }
+  }
+
+  // piggyback logs off this same timer
+  _logWrite();
+}
+
+function _shellyCallSooner(method, params, callback, userdata) {
+  _rpcQueue.queueSooner.push({ method: method, params: params, callback: callback, userdata: userdata});
+}
+
+function _shellyCallLater(method, params, callback, userdata) {
+  // this will drop most recent callbacks rather than oldest, but is a simpler implementation
+  if (_rpcQueue.queueLater.length < _rpcQueue.maxQueueLater) {
+    _rpcQueue.queueLater.push({ method: method, params: params, callback: callback, userdata: userdata});
+  } else {
+    _log('WARN _shellyCallLater overflow');
+  }
 }
 
 // dequeue one message; intended to be called via a Timer
-var _lastNotificationTime = 0;
-var _notificationIntervalCount = 0;
 function _logWrite() {
   // Shelly doesn't do array.shift (!), splice instead
   if (_logQueue.queue.length > 0) {
     // include a 'tag' in the log messages for easier filtering
     console.log('[loadshed]', _logQueue.queue.splice(0, 1)[0]);
   }
-
-  // piggyback notifications off this same timer, as needed
-  // the count is an optimisation; no point calling _notifyWrite at 10Hz
-  // waiting for a 20s interval to expire
-  // - can't do a simple time check as don't want/need to update currentTime
-  if (_notificationIntervalCount-- <= 0 && _notifyQueue.queue.length > 0) {
-    _notifyWrite(true);
-  }
 }
 
 function _log() {
   if (!CONFIG.log) return;
+  var m = arguments.join('');
   if (_logQueue.queue.length < _logQueue.maxSize) {
-    _logQueue.queue.push(arguments.join(''));
+    _logQueue.queue.push(m);
   } else {
-    console.log('_log: overflow!!'); // you may or may not actually get to see this
+    console.log('_log: overflow!! ', m); // you may or may not actually get to see this
   }
 }
 
-// serve the HTTP notification queue (at a much lower rate than _logWrite)
-// _notifyWrite and _logWrite 'cooperate' to share a timer; the latter invoking
-// the former every _notificationIntervalCount iterations (and when there's
-// something to do); _notificationIntervalCount is updated by _notifyWrite to
-// keep it 'primed' for the minimum notification interval
-function _notifyWrite(byTimer) {
-  currentTime = Shelly.getComponentStatus('sys').uptime;
-  // - interval is proportional to queue length
-  var interval = ((_notifyQueue.notifyIntervalMax - _notifyQueue.notifyIntervalMin) *
-    (_notifyQueue.queue.length / _notifyQueue.maxSize)) + _notifyQueue.notifyIntervalMin;
-  var remaining = interval - (currentTime - _lastNotificationTime);
-  if (byTimer || remaining < 0) { // go, go gadget
-    //_log('_notifyWrite by ', (byTimer ? 'timer' : 'flush:' + remaining),
-    //  'qlen=' + _notifyQueue.queue.length);
-    // there shouldn't be a situation where we get here with an empty queue
-    // but handle it anyway
-    if (_notifyQueue.queue.length > 0) {
-      postNotification(_notifyQueue.queue.splice(0, 1)[0]);
-      _lastNotificationTime = currentTime;
-      remaining = interval;
-    }
-  }
-
-  // time remaining should be in the range [0, interval] (seconds)
-  // (0 if we juuust missed sending a notification; interval if
-  // we just sent one and now have to wait the full interval)
-  // _notificationIntervalCountInterval is effectively the 'time' in increments
-  // of interval until the next call; so convert time remaining to counts
-  interval = Math.max(0, Math.min(remaining, interval));
-  //_log('_notifyWrite ', interval, ' qlen=' + _notifyQueue.queue.length);
-  _notificationIntervalCount = interval*1000/_logQueue.interval;
+function _round(x) {
+  return Math.round((x||0) * 10) / 10;
 }
 
-var _lastNotificationMessage;
 function _notify() {
+  var message = arguments.join(' ');
+  _log('notify: ', JSON.stringify(message));
+
   if (!CONFIG.httpNtfyURL) return;  // no-op if no notification URL
 
-  // suppress duplicates; can't just peek at the queue as it may have been
-  // serviced already
-  var message = arguments.join(' ');
-  if (message === _lastNotificationMessage) return;
-  _lastNotificationMessage = message;
-
-  // discard oldest messages to make room for new ones
-  if (_notifyQueue.queue.length >= _notifyQueue.maxSize) {
-    // delete the 0'th message, (attempt to) report it
-    var m = _notifyQueue.queue.splice(0, 1)[0];
-    _log('_notify overflow: ', JSON.stringify(m));
-  }
-  _notifyQueue.queue.push(message);
-  _notifyWrite(); // service the queue if possible (attempt a write 'asap'
-}
-
-function postNotification(message) {
   var params = {
     'method': 'POST',
     'url': CONFIG.httpNtfyURL,
     'headers': CONFIG.httpNtfyHeaders,
-    'body': message + '\n' + currentTime,
+    'body': message + '\n' + Shelly.getUptimeMs() + ' ' + _notifyCount++, // timestamp + count as a crude "drop indicator"
     'timeout': 5
   }
-
-  // have to use HTTP.Request to specify headers
-  _log('postNotification [' + JSON.stringify(message) + ']');
-  Shelly.call("HTTP.Request", params, _callbackLogError);
+  _shellyCallLater('HTTP.Request', params);
 }
 
 function _notnullish(v) {
@@ -260,31 +265,29 @@ function _get(obj, path) {
   return current;
 }
 
-function _callbackLogError(result, errorCode, errorMessage) {
-  if (errorCode != 0) {
-    // not _log: always report actual errors (well, assuming not rate limited)
-    console.log('call failed: [', errorCode, '] ', errorMessage);
-  }
+// 'hard sync' a specific switch (on RPC failures)
+function _getloadStateForSwitch(switchId) {
+  var status = Shelly.getComponentStatus('Switch', switchId);
+  loadState.current[switchId] = status.current;
+  loadState.output[switchId] = status.output;
 }
 
-// 'sync' switch power (required when the script is starting up)
+// 'hard sync' all switches (required when the script is starting up)
 function _getloadState() {
-  var status;
   // to kick off, populate loadState based on what's defined in switchPriority
   for (var i = 0; i < CONFIG.switchPriority.length; i++) {
     var switchId = CONFIG.switchPriority[i];
-    status = Shelly.getComponentStatus('Switch', switchId);
+    _getloadStateForSwitch(switchId);
     _log('_getloadState priority=' + i, ' sw ID=' + switchId,
-        ' status.current=' + status.current, ' status.output=' + status.output);
-    loadState.current[switchId] = status.current;
-    loadState.output[switchId] = status.output;
+        ' output=' + loadState.output[switchId],
+        ' current=' + loadState.current[switchId]);
   }
 }
 
-function _updateLoadStatePower(notifyStatus) {
+function _updateLoadStateCurrent(notifyStatus) {
   var switchId = notifyStatus.id;
   var current = _get(notifyStatus, 'delta.current');
-  //_log('_updateLoadStatePower ', switchId, ' ', JSON.stringify(current));
+  //_log('_updateLoadStateCurrent ', switchId, ' ', JSON.stringify(current));
   if (_notnullish(current)) {
     loadState.current[switchId] = current;
     // current measurement can have an offset error, not totally unexpected
@@ -303,31 +306,29 @@ function _updateLoadStateOutput(notifyStatus) {
   if (_notnullish(output)) loadState.output[switchId] = output;
 }
 
-// warn on >2 devices being on at once
-var _interlockNotificationPosted = false;
-function _checkInterlock() {
+// warn on more than one 'secondary' outlets being on at once
+var _warnMultipleNotificationPosted = false;
+function _warnMultipleSecondaries() {
   // counting the number of devices that are on (without =>):
   // loadState.output.filter(function(n) {return n !== 0}).length
-  // but it'd be helpful to know _which_ switches were on...
+  // but we want to only consider the switches switchPriority, and it's helpful to know _which_ are on...
   var switchesOn = [];
-  for (var i = 0; i < loadState.output.length; i++) {
-    // skip the primary as we don't care if it's on or not
-    if (i == CONFIG.switchPriority[0]) continue;
-    //_log('_checkInterlock ', i, '=', loadState.output[i]);
-    if (loadState.output[i]) switchesOn.push(i);
+  for (var i = 1; i < CONFIG.switchPriority.length; i++) { // skip primary
+    var switchId = CONFIG.switchPriority[i];
+    if (loadState.output[switchId]) switchesOn.push(switchId);
   }
   var switchNames = [];
   for (var i = 0; i < switchesOn.length; i++) {
     var switchId = switchesOn[i];
-    switchNames.push(deviceConfig.switchNames[switchId] + ' (' + loadState.current[switchId] + 'A)');
+    switchNames.push(deviceConfig.switchNames[switchId] + ' (' + _round(loadState.current[switchId]) + 'A)');
   }
-  //_log('_checkInterlock ', switchesOn);
+  //_log('_warnMultipleSecondaries ', switchesOn);
   if (switchesOn.length > 1) {
-    _notify('Multiple secondary devices are on: ', switchNames.join(', '));
-    _interlockNotificationPosted = true;
-  } else if (_interlockNotificationPosted) {
-    _notify('Multiple secondary devices cleared; on: ', switchNames.join(', '));
-    _interlockNotificationPosted = false;
+    if (!_warnMultipleNotificationPosted) _notify('Multiple secondary devices are on:', switchNames.join(', '));
+    _warnMultipleNotificationPosted = true;
+  } else if (_warnMultipleNotificationPosted) {
+    _notify('Multiple secondary devices cleared; on:', switchNames.join(', '));
+    _warnMultipleNotificationPosted = false;
   }
 }
 
@@ -335,10 +336,27 @@ function _checkInterlock() {
 function _sumCurrents() {
   var sum = 0;
   for (var i = 0; i < loadState.current.length; i++) {
-    //_log('_sumCurrents ', i, ' current=' + loadState.current[i]);
-    sum += loadState.current[i];
+    // only sum switches that are defined and on (ignoring omitted switches and any small 'off' current offset)
+    if (loadState.output[i]) {
+      //_log('_sumCurrents ', i, ' current=' + loadState.current[i]);
+      sum += loadState.current[i] || 0;
+    }
   }
   return sum;
+}
+
+function _doChecks() {
+  var totalCurrent = _sumCurrents();
+  if (totalCurrent > CONFIG.currentMax) _shedLoad(totalCurrent);
+  return totalCurrent;
+}
+
+function _shedLoadCallback(result, errorCode, errorMessage, switchId) {
+  // successful or not, assume nothing; get the current state from the device
+  // don't call _doChecks(), doing so will result in a fast loop in the face of
+  // persistent RPC failures
+  // - the check will happen at the next notification, max. ~60s
+  _getloadStateForSwitch(switchId);
 }
 
 function _shedLoad(totalCurrent) {
@@ -348,54 +366,58 @@ function _shedLoad(totalCurrent) {
   // all the possible combinations in preferential order... (3 binary switches =
   // 2^3 = 8 combinations)
   // about the simplest and most "predictable" approach is just to start with
-  // the lowest priority and keep turning them off until you're either under the
-  // threshold, or you run out of devices to turn off ;-)
+  // the lowest priority and keep turning them off until you're under the threshold
+  // (or you run out of devices to turn off ;-))
+
+  var totalCurrentPrev = totalCurrent;
+  var hitlist = []; // note knocked off loads, for notification
 
   // iterate through the switch priority list, from the end
-  // load ID switchIds[0] is never on option (i.e. stop at p == 1)
-  var totalCurrentPrev = totalCurrent;
-  var hitlist = [];
-  for (var p = CONFIG.switchPriority.length - 1; p > 0; p--) {
-    if (totalCurrent < CONFIG.currentMax) {
-      break; // job done
-    } else {
-      var switchId = CONFIG.switchPriority[p];
-      if (loadState.output[switchId]) { // on?
-        hitlist.push(switchId);
-        Shelly.call('Switch.Set', { id: switchId, on: false }, _callbackLogError);
-        // assume it actually turned off and the load is gone
-        totalCurrent -= loadState.current[switchId];
-      }
+  // load ID switchIds[0] is never a candidate (i.e. stop at p == 1)
+  var p = CONFIG.switchPriority.length - 1;
+  while (p > 0 && totalCurrent > CONFIG.currentMax) {  // (ref. comparison in _doChecks)
+    var switchId = CONFIG.switchPriority[p];
+    if (loadState.output[switchId]) { // on?
+      hitlist.push(switchId);
+      _shellyCallSooner('Switch.Set', { id: switchId, on: false }, _shedLoadCallback, switchId);
+      // assuming the load is gone, deduct it from the total
+      // (if the current's not yet known, assume 0; recall this script isn't a safety breaker)
+      totalCurrent -= loadState.current[switchId] || 0;
+      // don't change our view of the load state here, let the callback do that
+      // i.e. we'll keep retrying to shed load until we have confirmation from the device
     }
+    p--;
   }
+
   if (hitlist.length > 0) {
     var switchNames = [];
     for (var i = 0; i < hitlist.length; i++) {
       var switchId = hitlist[i];
-      switchNames.push(deviceConfig.switchNames[switchId] + ' (' + loadState.current[switchId] + 'A)');
+      switchNames.push(deviceConfig.switchNames[switchId] + ' (' + _round(loadState.current[switchId]) + 'A)');
     }
-    _notify('Shedding load (was ' + totalCurrentPrev +'A): turned off switch(es)', switchNames.join(', '));
+    _notify('Shed load (was ' + _round(totalCurrentPrev) +'A): turned off switch(es)', switchNames.join(', '));
   }
+
+  _rpcService();  // jump the gun on the next timer interval
 }
 
 function updateStatus(notifyStatus) {
-  // ignore delta.aenergy updates; only want switches
-  if (_notnullish(_get(notifyStatus, 'delta.aenergy'))) return;
   if (notifyStatus.name !== 'switch') return;
+  // don't filter out delta.aenergy updates: there's no useful data in them but they are useful for
+  // enforcing a limit between _doChecks()
 
   //_log('updateStatus ', JSON.stringify(notifyStatus));
 
   // pull out all available info
   _updateLoadStateOutput(notifyStatus);
-  _updateLoadStatePower(notifyStatus);
+  _updateLoadStateCurrent(notifyStatus);
   //_log('loadState ', JSON.stringify(loadState));
 
-  _checkInterlock();  // warn on >2 devices being on at once
-  var totalCurrent = _sumCurrents();
-  _log('doChecks ', 'totalCurrent=' + totalCurrent);
-  if (totalCurrent > CONFIG.currentMax) {
-    _shedLoad(totalCurrent);
-  }
+  _warnMultipleSecondaries();
+  var totalCurrent = _doChecks();
+
+  if (_notnullish(_get(notifyStatus, 'delta.aenergy'))) return;
+  _log('totalCurrent=' + totalCurrent);
 }
 
 
@@ -409,7 +431,7 @@ function updateStatus(notifyStatus) {
 // note that the _log queue does not kick off until step 2
 
 var _gotDeviceConfig = false;
-function _callbackGetConfig(result, errorCode, errorMessage) {
+function _getConfigCallback(result, errorCode, errorMessage) {
   _gotDeviceConfig = true;
   if (errorCode == 0) {
     // success, copy over the bits we want
@@ -424,14 +446,15 @@ function _callbackGetConfig(result, errorCode, errorMessage) {
     }
     //console.log('_callbackGetConfig:', JSON.stringify(deviceConfig));
   } else {
-    console.log('WARN call failed: ', errorCode, errorMessage);
+    console.log('WARN GetConfig failed: ', errorCode, errorMessage);
   }
+  //console.log('_getConfigCallback:', JSON.stringify(deviceConfig));
 }
 
 function getDeviceConfigThenInit(poll) {
   if (!poll) {  // kick-off
     //console.log('getDeviceConfigThenInit call');
-    Shelly.call("Shelly.GetConfig", null, _callbackGetConfig);
+    Shelly.call("Shelly.GetConfig", null, _getConfigCallback); // NOT _shellyCall, the RPC queue timer isn't running yet
   }
   if (!_gotDeviceConfig) {  // waiting, waiting...
     //console.log('getDeviceConfigThenInit setting timer');
@@ -443,6 +466,7 @@ function getDeviceConfigThenInit(poll) {
 }
 
 // helper to sub in values from deviceConfig; note: no regexes in Shelly...
+// no replaceAll(), only first instance is replaced...
 function _replaceTemplate(template, config) {
   var keys = Object.keys(config);
   for (var i = 0; i < keys.length; i++) {
@@ -455,21 +479,15 @@ function _replaceTemplate(template, config) {
 function init() {
   CONFIG.httpNtfyHeaders.Title =
     _replaceTemplate(CONFIG.httpNtfyHeaders.Title, deviceConfig);
+  CONFIG.httpNtfyHeaders.Title =
+    _replaceTemplate(CONFIG.httpNtfyHeaders.Title, deviceConfig);
 
-  if (CONFIG.log) {
-    // set up the log timer; this burns a relatively precious resource but
-    // could easily be moved to an existing timer callback if needed
-    Timer.set(_logQueue.interval, true, _logWrite);
-  }
-
-  // for the Pro4PM 1.4.4 at least, separate notifications are posted for each
-  // channel, more or less at the same moment, every 60s (in no discernable
-  // order); there's no point in doing all the checks four times, so instead
-  // the status handler simply records the latest data, with the checks
-  // executed via a separate periodic timer
+  // set up the RPC queue timer (also shared by logger)
+  Timer.set(_rpcQueue.interval, true, _rpcService);
 
   _getloadState();
   _log('loadState ', JSON.stringify(loadState));
+  _doChecks();  // in the event of an overload at startup
   Shelly.addStatusHandler(updateStatus);
   _notify('script start');
 }
